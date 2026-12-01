@@ -246,19 +246,24 @@ jobs:
             TAG="${PAIR%%:*}"
             NODE_PFX="${PAIR##*:}"
             echo "=== Smoke testing ${IMG}:${TAG} (expecting Node ${NODE_PFX}x) ==="
-            docker run --rm "${IMG}:${TAG}" version | tee /tmp/ver.txt
-            grep -q "^${VER}" /tmp/ver.txt
+            VER_OUT=$(docker run --rm "${IMG}:${TAG}" version)
+            echo "${VER_OUT}"
+            [[ "${VER_OUT}" == "${VER}"* ]]
             docker run --rm --entrypoint /bin/bash "${IMG}:${TAG}" -euo pipefail -c "
               NV=\$(node -v)
               echo \"Node: \${NV}\"
-              echo \"\${NV}\" | grep -q '^${NODE_PFX}'
+              [[ \"\${NV}\" == ${NODE_PFX}* ]]
               node -e 'const fs = require(\"fs\"), tty = require(\"tty\"); console.log(\"Node stdlib OK:\", typeof fs.existsSync, typeof tty.ReadStream);'
               jq --version
-              unzip -v | head -n 1
-              ldd /usr/local/bin/hotpocket/hpcore | grep -q libblake3.so
-              ldd /usr/local/bin/hotpocket/hpfs   | grep -q libfuse3.so.3
-              ldd /usr/local/bin/hotpocket/hpws   | grep -q libssl.so.1.1
-              ! ldd /usr/local/bin/hotpocket/hpcore /usr/local/bin/hotpocket/hpfs /usr/local/bin/hotpocket/hpws | grep -q 'not found'
+              UNZIP_OUT=\$(unzip -v)
+              echo \"\${UNZIP_OUT%%\$'\\n'*}\"
+              LDD_CORE=\$(ldd /usr/local/bin/hotpocket/hpcore)
+              LDD_FS=\$(ldd /usr/local/bin/hotpocket/hpfs)
+              LDD_WS=\$(ldd /usr/local/bin/hotpocket/hpws)
+              [[ \"\${LDD_CORE}\" == *\"libblake3.so\"* ]]
+              [[ \"\${LDD_FS}\" == *\"libfuse3.so.3\"* ]]
+              [[ \"\${LDD_WS}\" == *\"libssl.so.1.1\"* ]]
+              [[ \"\${LDD_CORE}\${LDD_FS}\${LDD_WS}\" != *\"not found\"* ]]
               echo 'ALL_BINARIES_AND_LIBS_OK'
             "
           done
