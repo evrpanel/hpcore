@@ -170,10 +170,12 @@ jobs:
           # Create Evernode-ready cluster Dockerfile (adds Node.js + unzip + jq required by evernode-bootstrap-contract)
           cat << 'EOF' > "$CTX/Dockerfile.njs-cluster"
           ARG BASE_IMAGE
-          ARG NODE_BIN
           FROM ${BASE_IMAGE}
+          ARG NODE_BIN
           COPY ${NODE_BIN} /usr/bin/node
-          RUN apt-get update \
+          RUN chmod +x /usr/bin/node \
+              && /usr/bin/node -v \
+              && apt-get update \
               && apt-get install --no-install-recommends -y unzip jq \
               && rm -rf /var/lib/apt/lists/*
           EOF
