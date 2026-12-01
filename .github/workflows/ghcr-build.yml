@@ -1,0 +1,223 @@
+name: Build & Publish HotPocket 0.6.6 Images (GHCR)
+
+on:
+  push:
+    branches:
+      - ghcr-build
+  workflow_dispatch:
+    inputs:
+      node_version:
+        description: "Node.js 20 version to bundle into njs.20 images"
+        required: false
+        default: "v20.20.2"
+      push_images:
+        description: "Push built images to GHCR"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-24.04
+    env:
+      NODE_VERSION: ${{ inputs.node_version || 'v20.20.2' }}
+      PUSH_IMAGES: ${{ github.event_name != 'workflow_dispatch' || inputs.push_images }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile hpcore inside Ubuntu 20.04 (glibc 2.31 compatible with 20.04 & 24.04)
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            ubuntu:20.04 bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential cmake git curl ca-certificates \
+                libssl-dev libsodium-dev sqlite3 libsqlite3-dev libboost-stacktrace-dev
+
+              mkdir -p /tmp/deps
+              cd /tmp/deps
+
+              # 1. BLAKE3 header + repo-bundled libblake3.so (guarantees ABI match with hpfs)
+              curl -fsSL -o /usr/local/include/blake3.h \
+                https://raw.githubusercontent.com/BLAKE3-team/BLAKE3/1.5.1/c/blake3.h
+              cp /work/test/bin/libblake3.so /usr/local/lib/libblake3.so
+
+              # 2. jsoncons v0.153.3
+              curl -fsSL -o jsoncons.tar.gz \
+                https://github.com/danielaparker/jsoncons/archive/v0.153.3.tar.gz
+              tar -xzf jsoncons.tar.gz
+              cp -r jsoncons-0.153.3/include/jsoncons /usr/local/include/
+              mkdir -p /usr/local/include/jsoncons_ext
+              cp -r jsoncons-0.153.3/include/jsoncons_ext/bson /usr/local/include/jsoncons_ext/
+
+              # 3. flatbuffers v1.12.0 headers
+              curl -fsSL -o flatbuffers.tar.gz \
+                https://github.com/google/flatbuffers/archive/v1.12.0.tar.gz
+              tar -xzf flatbuffers.tar.gz
+              cp -r flatbuffers-1.12.0/include/flatbuffers /usr/local/include/
+
+              # 4. readerwriterqueue v1.0.3
+              curl -fsSL -o rwq.tar.gz \
+                https://github.com/cameron314/readerwriterqueue/archive/v1.0.3.tar.gz
+              tar -xzf rwq.tar.gz
+              mkdir -p readerwriterqueue-1.0.3/build
+              (cd readerwriterqueue-1.0.3/build && cmake .. && make install)
+
+              # 5. concurrentqueue v1.0.4
+              curl -fsSL -o /usr/local/include/concurrentqueue.h \
+                https://raw.githubusercontent.com/cameron314/concurrentqueue/v1.0.4/concurrentqueue.h
+
+              # 6. plog 1.1.5
+              curl -fsSL -o plog.tar.gz \
+                https://github.com/SergiusTheBest/plog/archive/refs/tags/1.1.5.tar.gz
+              tar -xzf plog.tar.gz
+              cp -r plog-1.1.5/include/plog /usr/local/include/
+
+              ldconfig
+
+              # Build hpcore in a clean Linux build dir and copy outputs back
+              mkdir -p /tmp/hpcore-build
+              cp -a /work/. /tmp/hpcore-build/
+              cd /tmp/hpcore-build
+              cmake .
+              make -j"$(nproc)"
+              mkdir -p /work/dist
+              ./build/hpcore version
+              ./build/hpcore version | head -n 1 | tr -d '[:space:]' > /work/dist/VERSION
+              strip ./build/hpcore
+              cp ./build/hpcore /work/test/bin/hpfs /work/test/bin/hpws /work/test/bin/libblake3.so /work/evernode-license.pdf /work/dist/
+            '
+          ls -lh dist/
+
+      - name: Package raw Linux binaries artifact
+        run: |
+          set -euo pipefail
+          HP_VER=$(cat dist/VERSION)
+          test -n "${HP_VER}"
+          echo "HP_VERSION=${HP_VER}" >> "$GITHUB_ENV"
+          OWNER_LOWER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr "[:upper:]" "[:lower:]")
+          echo "IMAGE_REPO=ghcr.io/${OWNER_LOWER}/hpcore" >> "$GITHUB_ENV"
+          tar -czf "hpcore-${HP_VER}-linux-x64.tar.gz" -C dist hpcore hpfs hpws libblake3.so evernode-license.pdf
+          ls -lh "hpcore-${HP_VER}-linux-x64.tar.gz"
+
+      - name: Upload compiled binary bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hpcore-${{ env.HP_VERSION }}-linux-x64
+          path: hpcore-${{ env.HP_VERSION }}-linux-x64.tar.gz
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: env.PUSH_IMAGES == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, smoke-test, and publish Ubuntu 24.04 & 20.04 images (base + Evernode njs.20 cluster bootstrap)
+        run: |
+          set -euo pipefail
+
+          IMG="${IMAGE_REPO}"
+          VER="${HP_VERSION}"
+          NVER="${NODE_VERSION}"
+          SRC_URL="https://github.com/${GITHUB_REPOSITORY}"
+
+          # Prepare build context with compiled binaries + Node.js 20 binary
+          CTX=$(mktemp -d)
+          trap 'rm -rf "$CTX"' EXIT
+          cp dist/hpcore dist/hpfs dist/hpws dist/libblake3.so dist/evernode-license.pdf "$CTX/"
+          curl -fsSL -o "$CTX/nodejs.tar.xz" "https://nodejs.org/dist/${NVER}/node-${NVER}-linux-x64.tar.xz"
+          tar -xJf "$CTX/nodejs.tar.xz" --strip-components=2 -C "$CTX/" "node-${NVER}-linux-x64/bin/node"
+          rm -f "$CTX/nodejs.tar.xz"
+
+          # Create Evernode-ready njs.20 Dockerfiles (adds Node.js 20 + unzip + jq required by evernode-bootstrap-contract)
+          cat << 'EOF' > "$CTX/Dockerfile.njs-cluster"
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          COPY node /usr/bin/node
+          RUN apt-get update \
+              && apt-get install --no-install-recommends -y unzip jq \
+              && rm -rf /var/lib/apt/lists/*
+          EOF
+
+          # --- 1. Ubuntu 24.04 Base ---
+          docker build \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} on Ubuntu 24.04 (consensus fallback + dynamic patch.cfg)" \
+            -t "${IMG}:${VER}-ubt.24.04" \
+            -t "${IMG}:latest-ubt.24.04" \
+            -f test/docker/Dockerfile.ubt.24.04 \
+            "$CTX"
+
+          # --- 2. Ubuntu 24.04 + Node.js 20 + Evernode Cluster Bootstrap (unzip + jq) ---
+          docker build \
+            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.24.04" \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${NVER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
+            -t "${IMG}:${VER}-ubt.24.04-njs.20" \
+            -t "${IMG}:latest-ubt.24.04-njs.20" \
+            -t "${IMG}:latest-ubt.24-njs.20" \
+            -f "$CTX/Dockerfile.njs-cluster" \
+            "$CTX"
+
+          # --- 3. Ubuntu 20.04 Base ---
+          docker build \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} on Ubuntu 20.04 (consensus fallback + dynamic patch.cfg)" \
+            -t "${IMG}:${VER}-ubt.20.04" \
+            -t "${IMG}:latest-ubt.20.04" \
+            -f test/docker/Dockerfile.ubt.20.04 \
+            "$CTX"
+
+          # --- 4. Ubuntu 20.04 + Node.js 20 + Evernode Cluster Bootstrap (unzip + jq) ---
+          docker build \
+            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.20.04" \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${NVER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 20.04" \
+            -t "${IMG}:${VER}-ubt.20.04-njs.20" \
+            -t "${IMG}:latest-ubt.20.04-njs.20" \
+            -f "$CTX/Dockerfile.njs-cluster" \
+            "$CTX"
+
+          # --- Smoke-test BOTH Ubuntu 24.04 and Ubuntu 20.04 cluster images before pushing ---
+          for TAG in "${VER}-ubt.24.04-njs.20" "${VER}-ubt.20.04-njs.20"; do
+            echo "=== Smoke testing ${IMG}:${TAG} ==="
+            docker run --rm "${IMG}:${TAG}" version | tee /tmp/ver.txt
+            grep -q "^${VER}" /tmp/ver.txt
+            docker run --rm --entrypoint /bin/bash "${IMG}:${TAG}" -euo pipefail -c '
+              node -v
+              jq --version
+              unzip -v | head -n 1
+              ldd /usr/local/bin/hotpocket/hpcore | grep -q libblake3.so
+              ldd /usr/local/bin/hotpocket/hpfs   | grep -q libfuse3.so.3
+              ldd /usr/local/bin/hotpocket/hpws   | grep -q libssl.so.1.1
+              ! ldd /usr/local/bin/hotpocket/hpcore /usr/local/bin/hotpocket/hpfs /usr/local/bin/hotpocket/hpws | grep -q "not found"
+              echo "ALL_BINARIES_AND_LIBS_OK"
+            '
+          done
+
+          if [ "${PUSH_IMAGES}" = "true" ]; then
+            for TAG in \
+              "${VER}-ubt.24.04" "latest-ubt.24.04" \
+              "${VER}-ubt.24.04-njs.20" "latest-ubt.24.04-njs.20" "latest-ubt.24-njs.20" \
+              "${VER}-ubt.20.04" "latest-ubt.20.04" \
+              "${VER}-ubt.20.04-njs.20" "latest-ubt.20.04-njs.20"; do
+              echo "Pushing ${IMG}:${TAG}..."
+              docker push "${IMG}:${TAG}"
+            done
+          fi
