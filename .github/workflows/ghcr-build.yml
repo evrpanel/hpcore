@@ -6,10 +6,14 @@ on:
       - ghcr-build
   workflow_dispatch:
     inputs:
-      node_version:
-        description: "Node.js 20 version to bundle into njs.20 images"
+      node20_version:
+        description: "Node.js 20 LTS version to bundle into njs.20 images"
         required: false
         default: "v20.20.2"
+      node24_version:
+        description: "Node.js 24 LTS version to bundle into njs.24 images"
+        required: false
+        default: "v24.23.0"
       push_images:
         description: "Push built images to GHCR"
         required: false
@@ -24,7 +28,8 @@ jobs:
   build-and-publish:
     runs-on: ubuntu-24.04
     env:
-      NODE_VERSION: ${{ inputs.node_version || 'v20.20.2' }}
+      NODE20_VERSION: ${{ inputs.node20_version || 'v20.20.2' }}
+      NODE24_VERSION: ${{ inputs.node24_version || 'v24.23.0' }}
       PUSH_IMAGES: ${{ github.event_name != 'workflow_dispatch' || inputs.push_images }}
 
     steps:
@@ -124,28 +129,37 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build, smoke-test, and publish Ubuntu 24.04 & 20.04 images (base + Evernode njs.20 cluster bootstrap)
+      - name: Build, smoke-test, and publish Ubuntu 24.04 & 20.04 images (base + Evernode njs.20 & njs.24 cluster bootstrap)
         run: |
           set -euo pipefail
 
           IMG="${IMAGE_REPO}"
           VER="${HP_VERSION}"
-          NVER="${NODE_VERSION}"
+          N20VER="${NODE20_VERSION}"
+          N24VER="${NODE24_VERSION}"
           SRC_URL="https://github.com/${GITHUB_REPOSITORY}"
 
-          # Prepare build context with compiled binaries + Node.js 20 binary
+          # Prepare build context with compiled binaries + Node.js 20 & 24 LTS binaries
           CTX=$(mktemp -d)
           trap 'rm -rf "$CTX"' EXIT
           cp dist/hpcore dist/hpfs dist/hpws dist/libblake3.so dist/evernode-license.pdf "$CTX/"
-          curl -fsSL -o "$CTX/nodejs.tar.xz" "https://nodejs.org/dist/${NVER}/node-${NVER}-linux-x64.tar.xz"
-          tar -xJf "$CTX/nodejs.tar.xz" --strip-components=2 -C "$CTX/" "node-${NVER}-linux-x64/bin/node"
-          rm -f "$CTX/nodejs.tar.xz"
 
-          # Create Evernode-ready njs.20 Dockerfiles (adds Node.js 20 + unzip + jq required by evernode-bootstrap-contract)
+          curl -fsSL -o "$CTX/nodejs20.tar.xz" "https://nodejs.org/dist/${N20VER}/node-${N20VER}-linux-x64.tar.xz"
+          tar -xJf "$CTX/nodejs20.tar.xz" --strip-components=2 -C "$CTX/" "node-${N20VER}-linux-x64/bin/node"
+          mv "$CTX/node" "$CTX/node20"
+          rm -f "$CTX/nodejs20.tar.xz"
+
+          curl -fsSL -o "$CTX/nodejs24.tar.xz" "https://nodejs.org/dist/${N24VER}/node-${N24VER}-linux-x64.tar.xz"
+          tar -xJf "$CTX/nodejs24.tar.xz" --strip-components=2 -C "$CTX/" "node-${N24VER}-linux-x64/bin/node"
+          mv "$CTX/node" "$CTX/node24"
+          rm -f "$CTX/nodejs24.tar.xz"
+
+          # Create Evernode-ready cluster Dockerfile (adds Node.js + unzip + jq required by evernode-bootstrap-contract)
           cat << 'EOF' > "$CTX/Dockerfile.njs-cluster"
           ARG BASE_IMAGE
+          ARG NODE_BIN
           FROM ${BASE_IMAGE}
-          COPY node /usr/bin/node
+          COPY ${NODE_BIN} /usr/bin/node
           RUN apt-get update \
               && apt-get install --no-install-recommends -y unzip jq \
               && rm -rf /var/lib/apt/lists/*
@@ -161,19 +175,33 @@ jobs:
             -f test/docker/Dockerfile.ubt.24.04 \
             "$CTX"
 
-          # --- 2. Ubuntu 24.04 + Node.js 20 + Evernode Cluster Bootstrap (unzip + jq) ---
+          # --- 2. Ubuntu 24.04 + Node.js 20 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
           docker build \
             --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.24.04" \
+            --build-arg "NODE_BIN=node20" \
             --label "org.opencontainers.image.source=${SRC_URL}" \
             --label "org.opencontainers.image.version=${VER}" \
-            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${NVER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N20VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
             -t "${IMG}:${VER}-ubt.24.04-njs.20" \
             -t "${IMG}:latest-ubt.24.04-njs.20" \
             -t "${IMG}:latest-ubt.24-njs.20" \
             -f "$CTX/Dockerfile.njs-cluster" \
             "$CTX"
 
-          # --- 3. Ubuntu 20.04 Base ---
+          # --- 3. Ubuntu 24.04 + Node.js 24 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
+          docker build \
+            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.24.04" \
+            --build-arg "NODE_BIN=node24" \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N24VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
+            -t "${IMG}:${VER}-ubt.24.04-njs.24" \
+            -t "${IMG}:latest-ubt.24.04-njs.24" \
+            -t "${IMG}:latest-ubt.24-njs.24" \
+            -f "$CTX/Dockerfile.njs-cluster" \
+            "$CTX"
+
+          # --- 4. Ubuntu 20.04 Base ---
           docker build \
             --label "org.opencontainers.image.source=${SRC_URL}" \
             --label "org.opencontainers.image.version=${VER}" \
@@ -183,38 +211,48 @@ jobs:
             -f test/docker/Dockerfile.ubt.20.04 \
             "$CTX"
 
-          # --- 4. Ubuntu 20.04 + Node.js 20 + Evernode Cluster Bootstrap (unzip + jq) ---
+          # --- 5. Ubuntu 20.04 + Node.js 20 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
           docker build \
             --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.20.04" \
+            --build-arg "NODE_BIN=node20" \
             --label "org.opencontainers.image.source=${SRC_URL}" \
             --label "org.opencontainers.image.version=${VER}" \
-            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${NVER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 20.04" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N20VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 20.04" \
             -t "${IMG}:${VER}-ubt.20.04-njs.20" \
             -t "${IMG}:latest-ubt.20.04-njs.20" \
             -f "$CTX/Dockerfile.njs-cluster" \
             "$CTX"
 
-          # --- Smoke-test BOTH Ubuntu 24.04 and Ubuntu 20.04 cluster images before pushing ---
-          for TAG in "${VER}-ubt.24.04-njs.20" "${VER}-ubt.20.04-njs.20"; do
-            echo "=== Smoke testing ${IMG}:${TAG} ==="
+          # --- Smoke-test ALL cluster images (Ubuntu 24.04 Node 24, Ubuntu 24.04 Node 20, Ubuntu 20.04 Node 20) ---
+          for PAIR in \
+            "${VER}-ubt.24.04-njs.24:v24." \
+            "${VER}-ubt.24.04-njs.20:v20." \
+            "${VER}-ubt.20.04-njs.20:v20."; do
+            TAG="${PAIR%%:*}"
+            NODE_PFX="${PAIR##*:}"
+            echo "=== Smoke testing ${IMG}:${TAG} (expecting Node ${NODE_PFX}x) ==="
             docker run --rm "${IMG}:${TAG}" version | tee /tmp/ver.txt
             grep -q "^${VER}" /tmp/ver.txt
-            docker run --rm --entrypoint /bin/bash "${IMG}:${TAG}" -euo pipefail -c '
-              node -v
+            docker run --rm --entrypoint /bin/bash "${IMG}:${TAG}" -euo pipefail -c "
+              NV=\$(node -v)
+              echo \"Node: \${NV}\"
+              echo \"\${NV}\" | grep -q '^${NODE_PFX}'
+              node -e 'const fs = require(\"fs\"), tty = require(\"tty\"); console.log(\"Node stdlib OK:\", typeof fs.existsSync, typeof tty.ReadStream);'
               jq --version
               unzip -v | head -n 1
               ldd /usr/local/bin/hotpocket/hpcore | grep -q libblake3.so
               ldd /usr/local/bin/hotpocket/hpfs   | grep -q libfuse3.so.3
               ldd /usr/local/bin/hotpocket/hpws   | grep -q libssl.so.1.1
-              ! ldd /usr/local/bin/hotpocket/hpcore /usr/local/bin/hotpocket/hpfs /usr/local/bin/hotpocket/hpws | grep -q "not found"
-              echo "ALL_BINARIES_AND_LIBS_OK"
-            '
+              ! ldd /usr/local/bin/hotpocket/hpcore /usr/local/bin/hotpocket/hpfs /usr/local/bin/hotpocket/hpws | grep -q 'not found'
+              echo 'ALL_BINARIES_AND_LIBS_OK'
+            "
           done
 
           if [ "${PUSH_IMAGES}" = "true" ]; then
             for TAG in \
               "${VER}-ubt.24.04" "latest-ubt.24.04" \
               "${VER}-ubt.24.04-njs.20" "latest-ubt.24.04-njs.20" "latest-ubt.24-njs.20" \
+              "${VER}-ubt.24.04-njs.24" "latest-ubt.24.04-njs.24" "latest-ubt.24-njs.24" \
               "${VER}-ubt.20.04" "latest-ubt.20.04" \
               "${VER}-ubt.20.04-njs.20" "latest-ubt.20.04-njs.20"; do
               echo "Pushing ${IMG}:${TAG}..."
