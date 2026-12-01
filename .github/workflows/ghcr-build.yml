@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: true
+      sync_dockerhub_readme:
+        description: "Overwrite Docker Hub repository overview/description with generated README"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,6 +42,7 @@ jobs:
       DOCKERHUB_REPO: ${{ inputs.dockerhub_repo || vars.DOCKERHUB_REPO || 'hpcore' }}
       PUSH_IMAGES: ${{ github.event_name != 'workflow_dispatch' || inputs.push_images }}
       DOCKERHUB_ENABLED: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      SYNC_DOCKERHUB_README: ${{ github.event_name == 'workflow_dispatch' && inputs.sync_dockerhub_readme == true }}
 
     steps:
       - name: Checkout repository
@@ -180,69 +186,69 @@ jobs:
               && rm -rf /var/lib/apt/lists/*
           EOF
 
-          # --- 1. Ubuntu 24.04 Base ---
-          docker build \
-            --label "org.opencontainers.image.source=${SRC_URL}" \
-            --label "org.opencontainers.image.version=${VER}" \
-            --label "org.opencontainers.image.description=HotPocket ${VER} on Ubuntu 24.04 (consensus fallback + dynamic patch.cfg)" \
-            -t "${IMG}:${VER}-ubt.24.04" \
-            -t "${IMG}:latest-ubt.24.04" \
-            -f test/docker/Dockerfile.ubt.24.04 \
-            "$CTX"
-
-          # --- 2. Ubuntu 24.04 + Node.js 20 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
-          docker build \
-            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.24.04" \
-            --build-arg "NODE_BIN=node20" \
-            --label "org.opencontainers.image.source=${SRC_URL}" \
-            --label "org.opencontainers.image.version=${VER}" \
-            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N20VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
-            -t "${IMG}:${VER}-ubt.24.04-njs.20" \
-            -t "${IMG}:latest-ubt.24.04-njs.20" \
-            -t "${IMG}:latest-ubt.24-njs.20" \
-            -f "$CTX/Dockerfile.njs-cluster" \
-            "$CTX"
-
-          # --- 3. Ubuntu 24.04 + Node.js 24 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
-          docker build \
-            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.24.04" \
-            --build-arg "NODE_BIN=node24" \
-            --label "org.opencontainers.image.source=${SRC_URL}" \
-            --label "org.opencontainers.image.version=${VER}" \
-            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N24VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
-            -t "${IMG}:${VER}-ubt.24.04-njs.24" \
-            -t "${IMG}:latest-ubt.24.04-njs.24" \
-            -t "${IMG}:latest-ubt.24-njs.24" \
-            -f "$CTX/Dockerfile.njs-cluster" \
-            "$CTX"
-
-          # --- 4. Ubuntu 20.04 Base ---
+          # --- 1. Ubuntu 20.04 Base ---
           docker build \
             --label "org.opencontainers.image.source=${SRC_URL}" \
             --label "org.opencontainers.image.version=${VER}" \
             --label "org.opencontainers.image.description=HotPocket ${VER} on Ubuntu 20.04 (consensus fallback + dynamic patch.cfg)" \
-            -t "${IMG}:${VER}-ubt.20.04" \
-            -t "${IMG}:latest-ubt.20.04" \
+            -t "${IMG}:${VER}-ubt.20" \
+            -t "${IMG}:latest-ubt.20" \
             -f test/docker/Dockerfile.ubt.20.04 \
             "$CTX"
 
-          # --- 5. Ubuntu 20.04 + Node.js 20 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
+          # --- 2. Ubuntu 20.04 + Node.js 20 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
           docker build \
-            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.20.04" \
+            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.20" \
             --build-arg "NODE_BIN=node20" \
             --label "org.opencontainers.image.source=${SRC_URL}" \
             --label "org.opencontainers.image.version=${VER}" \
             --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N20VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 20.04" \
-            -t "${IMG}:${VER}-ubt.20.04-njs.20" \
-            -t "${IMG}:latest-ubt.20.04-njs.20" \
+            -t "${IMG}:${VER}-ubt.20-njs.20" \
+            -t "${IMG}:latest-ubt.20-njs.20" \
             -f "$CTX/Dockerfile.njs-cluster" \
             "$CTX"
 
-          # --- Smoke-test ALL cluster images (Ubuntu 24.04 Node 24, Ubuntu 24.04 Node 20, Ubuntu 20.04 Node 20) ---
+          # --- 3. Ubuntu 24.04 Base ---
+          docker build \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} on Ubuntu 24.04 (consensus fallback + dynamic patch.cfg)" \
+            -t "${IMG}:${VER}-ubt.24" \
+            -t "${IMG}:latest-ubt.24" \
+            -f test/docker/Dockerfile.ubt.24.04 \
+            "$CTX"
+
+          # --- 4. Ubuntu 24.04 + Node.js 20 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
+          docker build \
+            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.24" \
+            --build-arg "NODE_BIN=node20" \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N20VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
+            -t "${IMG}:${VER}-ubt.24-njs.20" \
+            -t "${IMG}:latest-ubt.24-njs.20" \
+            -f "$CTX/Dockerfile.njs-cluster" \
+            "$CTX"
+
+          # --- 5. Ubuntu 24.04 + Node.js 24 LTS + Evernode Cluster Bootstrap (unzip + jq) ---
+          # Also tagged as :latest (pushed last so GHCR & Docker Hub highlight the newest build)
+          docker build \
+            --build-arg "BASE_IMAGE=${IMG}:${VER}-ubt.24" \
+            --build-arg "NODE_BIN=node24" \
+            --label "org.opencontainers.image.source=${SRC_URL}" \
+            --label "org.opencontainers.image.version=${VER}" \
+            --label "org.opencontainers.image.description=HotPocket ${VER} + Node.js ${N24VER} + Evernode cluster bootstrap (unzip/jq) on Ubuntu 24.04" \
+            -t "${IMG}:${VER}-ubt.24-njs.24" \
+            -t "${IMG}:latest-ubt.24-njs.24" \
+            -t "${IMG}:latest" \
+            -f "$CTX/Dockerfile.njs-cluster" \
+            "$CTX"
+
+          # --- Smoke-test ALL cluster images (Ubuntu 24 Node 24, Ubuntu 24 Node 20, Ubuntu 20 Node 20) ---
           for PAIR in \
-            "${VER}-ubt.24.04-njs.24:v24." \
-            "${VER}-ubt.24.04-njs.20:v20." \
-            "${VER}-ubt.20.04-njs.20:v20."; do
+            "${VER}-ubt.24-njs.24:v24." \
+            "${VER}-ubt.24-njs.20:v20." \
+            "${VER}-ubt.20-njs.20:v20."; do
             TAG="${PAIR%%:*}"
             NODE_PFX="${PAIR##*:}"
             echo "=== Smoke testing ${IMG}:${TAG} (expecting Node ${NODE_PFX}x) ==="
@@ -268,12 +274,13 @@ jobs:
             "
           done
 
+          # Push oldest -> newest so :latest-ubt.24-njs.24 / :latest appear at top on GHCR & Docker Hub
           ALL_TAGS=(
-            "${VER}-ubt.24.04" "latest-ubt.24.04"
-            "${VER}-ubt.24.04-njs.20" "latest-ubt.24.04-njs.20" "latest-ubt.24-njs.20"
-            "${VER}-ubt.24.04-njs.24" "latest-ubt.24.04-njs.24" "latest-ubt.24-njs.24"
-            "${VER}-ubt.20.04" "latest-ubt.20.04"
-            "${VER}-ubt.20.04-njs.20" "latest-ubt.20.04-njs.20"
+            "${VER}-ubt.20" "latest-ubt.20"
+            "${VER}-ubt.20-njs.20" "latest-ubt.20-njs.20"
+            "${VER}-ubt.24" "latest-ubt.24"
+            "${VER}-ubt.24-njs.20" "latest-ubt.24-njs.20"
+            "${VER}-ubt.24-njs.24" "latest-ubt.24-njs.24" "latest"
           )
 
           if [ "${PUSH_IMAGES}" = "true" ]; then
@@ -296,8 +303,8 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
 
-      - name: Update Docker Hub repository overview (links back to GitHub source & changes)
-        if: env.PUSH_IMAGES == 'true' && env.DOCKERHUB_ENABLED == 'true'
+      - name: Update Docker Hub repository overview (opt-in via sync_dockerhub_readme=true)
+        if: env.PUSH_IMAGES == 'true' && env.DOCKERHUB_ENABLED == 'true' && env.SYNC_DOCKERHUB_README == 'true'
         continue-on-error: true
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -335,11 +342,11 @@ jobs:
 
           | Tag | Base OS | Runtime | Cluster Bootstrap (\`unzip\`/\`jq\`) |
           |---|---|---|---|
-          | \`latest-ubt.24-njs.24\`, \`latest-ubt.24.04-njs.24\`, \`${VER}-ubt.24.04-njs.24\` | Ubuntu 24.04 | Node.js ${N24VER} (LTS) | Yes |
-          | \`latest-ubt.24-njs.20\`, \`latest-ubt.24.04-njs.20\`, \`${VER}-ubt.24.04-njs.20\` | Ubuntu 24.04 | Node.js ${N20VER} (LTS) | Yes |
-          | \`latest-ubt.20.04-njs.20\`, \`${VER}-ubt.20.04-njs.20\` | Ubuntu 20.04 | Node.js ${N20VER} (LTS) | Yes |
-          | \`latest-ubt.24.04\`, \`${VER}-ubt.24.04\` | Ubuntu 24.04 | Base (no Node.js) | — |
-          | \`latest-ubt.20.04\`, \`${VER}-ubt.20.04\` | Ubuntu 20.04 | Base (no Node.js) | — |
+          | \`latest\`, \`latest-ubt.24-njs.24\`, \`${VER}-ubt.24-njs.24\` | Ubuntu 24.04 | Node.js ${N24VER} (LTS) | Yes |
+          | \`latest-ubt.24-njs.20\`, \`${VER}-ubt.24-njs.20\` | Ubuntu 24.04 | Node.js ${N20VER} (LTS) | Yes |
+          | \`latest-ubt.20-njs.20\`, \`${VER}-ubt.20-njs.20\` | Ubuntu 20.04 | Node.js ${N20VER} (LTS) | Yes |
+          | \`latest-ubt.24\`, \`${VER}-ubt.24\` | Ubuntu 24.04 | Base (no Node.js) | — |
+          | \`latest-ubt.20\`, \`${VER}-ubt.20\` | Ubuntu 20.04 | Base (no Node.js) | — |
 
           ## Source, Audit & Verification
 
