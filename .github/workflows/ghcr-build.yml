@@ -1,4 +1,4 @@
-name: Build & Publish HotPocket 0.6.6 Images (GHCR)
+name: Build & Publish HotPocket 0.6.6 Images (GHCR + Docker Hub)
 
 on:
   push:
@@ -14,8 +14,12 @@ on:
         description: "Node.js 24 LTS version to bundle into njs.24 images"
         required: false
         default: "v24.23.0"
+      dockerhub_repo:
+        description: "Docker Hub repository name (pushed under <DOCKERHUB_USERNAME>/<repo>)"
+        required: false
+        default: "hpcore"
       push_images:
-        description: "Push built images to GHCR"
+        description: "Push built images to GHCR (and Docker Hub if secrets are configured)"
         required: false
         type: boolean
         default: true
@@ -30,7 +34,9 @@ jobs:
     env:
       NODE20_VERSION: ${{ inputs.node20_version || 'v20.20.2' }}
       NODE24_VERSION: ${{ inputs.node24_version || 'v24.23.0' }}
+      DOCKERHUB_REPO: ${{ inputs.dockerhub_repo || vars.DOCKERHUB_REPO || 'hpcore' }}
       PUSH_IMAGES: ${{ github.event_name != 'workflow_dispatch' || inputs.push_images }}
+      DOCKERHUB_ENABLED: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
 
     steps:
       - name: Checkout repository
@@ -128,6 +134,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub (optional — runs when DOCKERHUB_USERNAME & DOCKERHUB_TOKEN secrets exist)
+        if: env.PUSH_IMAGES == 'true' && env.DOCKERHUB_ENABLED == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build, smoke-test, and publish Ubuntu 24.04 & 20.04 images (base + Evernode njs.20 & njs.24 cluster bootstrap)
         run: |
@@ -248,14 +261,101 @@ jobs:
             "
           done
 
+          ALL_TAGS=(
+            "${VER}-ubt.24.04" "latest-ubt.24.04"
+            "${VER}-ubt.24.04-njs.20" "latest-ubt.24.04-njs.20" "latest-ubt.24-njs.20"
+            "${VER}-ubt.24.04-njs.24" "latest-ubt.24.04-njs.24" "latest-ubt.24-njs.24"
+            "${VER}-ubt.20.04" "latest-ubt.20.04"
+            "${VER}-ubt.20.04-njs.20" "latest-ubt.20.04-njs.20"
+          )
+
           if [ "${PUSH_IMAGES}" = "true" ]; then
-            for TAG in \
-              "${VER}-ubt.24.04" "latest-ubt.24.04" \
-              "${VER}-ubt.24.04-njs.20" "latest-ubt.24.04-njs.20" "latest-ubt.24-njs.20" \
-              "${VER}-ubt.24.04-njs.24" "latest-ubt.24.04-njs.24" "latest-ubt.24-njs.24" \
-              "${VER}-ubt.20.04" "latest-ubt.20.04" \
-              "${VER}-ubt.20.04-njs.20" "latest-ubt.20.04-njs.20"; do
-              echo "Pushing ${IMG}:${TAG}..."
+            for TAG in "${ALL_TAGS[@]}"; do
+              echo "Pushing GHCR ${IMG}:${TAG}..."
               docker push "${IMG}:${TAG}"
             done
+
+            if [ "${DOCKERHUB_ENABLED}" = "true" ]; then
+              DH_IMG="${DOCKERHUB_USERNAME}/${DOCKERHUB_REPO}"
+              for TAG in "${ALL_TAGS[@]}"; do
+                echo "Tagging & pushing Docker Hub ${DH_IMG}:${TAG}..."
+                docker tag "${IMG}:${TAG}" "${DH_IMG}:${TAG}"
+                docker push "${DH_IMG}:${TAG}"
+              done
+            else
+              echo "Docker Hub secrets (DOCKERHUB_USERNAME / DOCKERHUB_TOKEN) not configured; skipping Docker Hub push."
+            fi
           fi
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
+      - name: Update Docker Hub repository overview (links back to GitHub source & changes)
+        if: env.PUSH_IMAGES == 'true' && env.DOCKERHUB_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER="${HP_VERSION}"
+          N20VER="${NODE20_VERSION}"
+          N24VER="${NODE24_VERSION}"
+          SRC_URL="https://github.com/${GITHUB_REPOSITORY}"
+          DH_USER="${DOCKERHUB_USERNAME}"
+          DH_REPO="${DOCKERHUB_REPO}"
+
+          cat << EOF > /tmp/dockerhub-readme.md
+          # HotPocket Core \`${VER}\` (Evernode Cluster-Ready Images)
+
+          Built transparently via GitHub Actions from **[${GITHUB_REPOSITORY}](${SRC_URL})** (branch [\`hpcore-${VER}\`](${SRC_URL}/tree/hpcore-${VER}) / build workflow [\`ghcr-build\`](${SRC_URL}/tree/ghcr-build)).
+
+          Mirror on GitHub Container Registry: \`${IMAGE_REPO}\`
+
+          ## What's Included in HotPocket \`${VER}\`
+
+          - **Consensus Fallback Execution** (ported from \`EvernodeXRPL/hpcore\` PRs #388 & #395 with hardening):
+            - Optional \`contract.consensus.fallback.execute\` (defaults to \`false\`; 100% backwards-compatible with existing \`0.6.3\`–\`0.6.5\` configs).
+            - Wire- & signature-compatible with \`0.6.4\`/\`0.6.5\` peers (FlatBuffers \`lcl_id\` appended at end of \`ProposalMsg\` with null-safe decoding).
+            - Emits both legacy \`readonly\` and \`mode\` (\`consensus\` | \`consensus_fallback\` | \`read_req\`) plus \`non_consensus_rounds\` and per-UNL \`lcl_seq_no\`/\`lcl_hash\`.
+            - Applies \`patch.cfg\` written during fallback so contracts can autonomously recover stalled UNLs.
+            - Hardened fallback deadline monitor loop (no underflow, no zombie child, no FD leak).
+          - **Dynamic \`patch.cfg\` Updates Without Restart** (community PRs #413, #414, #415 + persistence fix):
+            - Live \`log.log_level\`, \`mesh.idle_timeout\`, and \`user.idle_timeout\` updates persisted to \`hp.cfg\`.
+          - **Reduced Comm Log Flooding** (PR #419): per-session periodic dropped-message summaries.
+          - **Evernode Cluster Bootstrap Ready**: all \`njs.*\` images bundle \`unzip\` and \`jq\` (matching \`evernode/sashimono:hp.*\` bootstrap requirements) plus Ubuntu 24.04 & Node.js 20/24 LTS.
+
+          ## Available Tags
+
+          | Tag | Base OS | Runtime | Cluster Bootstrap (\`unzip\`/\`jq\`) |
+          |---|---|---|---|
+          | \`latest-ubt.24-njs.24\`, \`latest-ubt.24.04-njs.24\`, \`${VER}-ubt.24.04-njs.24\` | Ubuntu 24.04 | Node.js ${N24VER} (LTS) | Yes |
+          | \`latest-ubt.24-njs.20\`, \`latest-ubt.24.04-njs.20\`, \`${VER}-ubt.24.04-njs.20\` | Ubuntu 24.04 | Node.js ${N20VER} (LTS) | Yes |
+          | \`latest-ubt.20.04-njs.20\`, \`${VER}-ubt.20.04-njs.20\` | Ubuntu 20.04 | Node.js ${N20VER} (LTS) | Yes |
+          | \`latest-ubt.24.04\`, \`${VER}-ubt.24.04\` | Ubuntu 24.04 | Base (no Node.js) | — |
+          | \`latest-ubt.20.04\`, \`${VER}-ubt.20.04\` | Ubuntu 20.04 | Base (no Node.js) | — |
+
+          ## Source, Audit & Verification
+
+          Full source code, commit history, and reproducible CI build logs are published at:
+          **${SRC_URL}**
+          EOF
+
+          JWT=$(curl -fsSL -X POST \
+            -H "Content-Type: application/json" \
+            -d "$(jq -nc --arg u "$DH_USER" --arg p "$DOCKERHUB_TOKEN" '{username: $u, password: $p}')" \
+            "https://hub.docker.com/v2/users/login/" | jq -r '.token')
+
+          test -n "$JWT" && test "$JWT" != "null"
+
+          PAYLOAD=$(jq -nc \
+            --arg desc "HotPocket ${VER} (fallback, Ubt 24.04, Node 20/24) ${SRC_URL}" \
+            --rawfile full /tmp/dockerhub-readme.md \
+            '{description: $desc, full_description: $full}')
+
+          curl -fsSL -X PATCH \
+            -H "Authorization: JWT ${JWT}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "https://hub.docker.com/v2/repositories/${DH_USER}/${DH_REPO}/" > /dev/null
+
+          echo "Docker Hub README & description synced for ${DH_USER}/${DH_REPO}!"
