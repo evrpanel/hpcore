@@ -245,6 +245,128 @@ jobs:
             "$CTX"
 
           # --- Smoke-test ALL cluster images (Ubuntu 24 Node 24, Ubuntu 24 Node 20, Ubuntu 20 Node 20) ---
+          cat << 'PYEOF' > "$CTX/smoke_hpws.py"
+          import array, base64, hashlib, os, shutil, signal, socket, ssl, struct, subprocess, sys, tempfile, threading, time
+
+          hpws_bin = sys.argv[1]
+          tmp = tempfile.mkdtemp(prefix="hpws-smoke-")
+          cert, key, err_path = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem"), os.path.join(tmp, "err.log")
+          subprocess.check_call(
+              ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1", "-nodes", "-subj", "/CN=localhost"],
+              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+          )
+          s = socket.socket()
+          s.bind(("127.0.0.1", 0))
+          port = s.getsockname()[1]
+          s.close()
+
+          p, c = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+          os.set_inheritable(c.fileno(), True)
+          err_f = open(err_path, "wb")
+          proc = subprocess.Popen(
+              [hpws_bin, "--server", "--port", str(port), "--cert", cert, "--key", key,
+               "--maxmsg", "1048576", "--cntlfd", str(c.fileno()), "--maxcon", "16", "--maxconip", "16", "--ipv4"],
+              pass_fds=(c.fileno(),), stdout=subprocess.DEVNULL, stderr=err_f,
+          )
+          c.close()
+
+          stop_evt = threading.Event()
+          kept, child_pids, ready = [], [], []
+          lock = threading.Lock()
+
+          def handle_child(c0, c1):
+              try:
+                  c0.settimeout(2.0); c1.settimeout(2.0)
+                  pid_b = c0.recv(16)
+                  if len(pid_b) >= 4:
+                      with lock: child_pids.append(struct.unpack("I", pid_b[:4])[0])
+                  c0.recv(256)
+                  _, anc, _, _ = c0.recvmsg(64, socket.CMSG_SPACE(16))
+                  for l, t, d in anc:
+                      if l == socket.SOL_SOCKET and t == socket.SCM_RIGHTS:
+                          fds = array.array("i"); fds.frombytes(d[:len(d) - len(d) % fds.itemsize])
+                          for fd in fds:
+                              try: os.close(fd)
+                              except OSError: pass
+                  if c0.recv(16) == b"r0" and c1.recv(16) == b"r1":
+                      with lock: ready.append(1)
+                  while not stop_evt.is_set():
+                      time.sleep(0.05)
+              except Exception:
+                  pass
+
+          def accept_loop():
+              p.settimeout(0.1)
+              while not stop_evt.is_set():
+                  try:
+                      _, anc, _, _ = p.recvmsg(256, socket.CMSG_SPACE(16))
+                      fds = array.array("i")
+                      for l, t, d in anc:
+                          if l == socket.SOL_SOCKET and t == socket.SCM_RIGHTS:
+                              fds.frombytes(d[:len(d) - len(d) % fds.itemsize])
+                      if len(fds) >= 2:
+                          c0 = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET, 0, fileno=fds[0])
+                          c1 = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET, 0, fileno=fds[1])
+                          with lock: kept.extend([c0, c1])
+                          threading.Thread(target=handle_child, args=(c0, c1), daemon=True).start()
+                  except socket.timeout:
+                      continue
+                  except OSError:
+                      break
+
+          try:
+              p.settimeout(3.0)
+              assert p.recv(64) == b"startup"
+              t = threading.Thread(target=accept_loop, daemon=True)
+              t.start()
+              for tls_ver, delay, chunks in [(ssl.TLSVersion.TLSv1_2, 0.05, 1), (ssl.TLSVersion.TLSv1_3, 0.05, 1), (ssl.TLSVersion.TLSv1_3, 0.03, 4)]:
+                  ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                  ctx.check_hostname = False
+                  ctx.verify_mode = ssl.CERT_NONE
+                  ctx.minimum_version = tls_ver
+                  ctx.maximum_version = tls_ver
+                  raw = socket.create_connection(("127.0.0.1", port), timeout=3)
+                  raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                  tls = ctx.wrap_socket(raw, server_hostname="localhost")
+                  tls.settimeout(3)
+                  time.sleep(delay)
+                  ws_key = base64.b64encode(os.urandom(16)).decode()
+                  acc = base64.b64encode(hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+                  req = f"GET / HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode()
+                  step = max(1, len(req) // chunks)
+                  for i in range(0, len(req), step):
+                      tls.sendall(req[i:i + step])
+                      if chunks > 1:
+                          time.sleep(0.02)
+                  resp = b""
+                  while b"\r\n\r\n" not in resp:
+                      part = tls.recv(4096)
+                      if not part: break
+                      resp += part
+                  tls.close()
+                  assert b"101 Switching Protocols" in resp and acc.encode() in resp, f"Upgrade failed: {resp!r}"
+              time.sleep(0.15)
+              with lock:
+                  assert len(ready) == 3, f"Expected 3 r0/r1 ready signals, got {len(ready)}"
+          finally:
+              stop_evt.set()
+              for sock in kept:
+                  try: sock.close()
+                  except OSError: pass
+              p.close()
+              proc.terminate()
+              try: proc.wait(timeout=2)
+              except Exception: proc.kill()
+              for cpid in child_pids:
+                  try: os.kill(cpid, signal.SIGTERM)
+                  except OSError: pass
+              err_f.close()
+              err_text = open(err_path, "rb").read().decode("utf-8", "replace")
+              shutil.rmtree(tmp, ignore_errors=True)
+          assert "SSL_read error during handshake" not in err_text, f"Unexpected SSL_read handshake error:\n{err_text}"
+          print("HPWS_TLS_SPLIT_UPGRADE_OK")
+          PYEOF
+
           for PAIR in \
             "${VER}-ubt.24-njs.24:v24." \
             "${VER}-ubt.24-njs.20:v20." \
@@ -255,7 +377,7 @@ jobs:
             VER_OUT=$(docker run --rm "${IMG}:${TAG}" version)
             echo "${VER_OUT}"
             [[ "${VER_OUT}" == "${VER}"* ]]
-            docker run --rm --entrypoint /bin/bash "${IMG}:${TAG}" -euo pipefail -c "
+            docker run --rm -v "$CTX/smoke_hpws.py:/tmp/smoke_hpws.py:ro" --entrypoint /bin/bash "${IMG}:${TAG}" -euo pipefail -c "
               NV=\$(node -v)
               echo \"Node: \${NV}\"
               [[ \"\${NV}\" == ${NODE_PFX}* ]]
@@ -263,6 +385,10 @@ jobs:
               jq --version
               python3 --version
               python3 -c 'import socket; print(socket.SOCK_SEQPACKET)'
+              HPWS_VER=\$(/usr/local/bin/hotpocket/hpws -v)
+              echo \"hpws: \${HPWS_VER}\"
+              [[ \"\${HPWS_VER}\" == \"0.9.1\" ]]
+              python3 /tmp/smoke_hpws.py /usr/local/bin/hotpocket/hpws
               UNZIP_OUT=\$(unzip -v)
               echo \"\${UNZIP_OUT%%\$'\\n'*}\"
               LDD_CORE=\$(ldd /usr/local/bin/hotpocket/hpcore)
@@ -334,11 +460,16 @@ jobs:
             - Wire- & signature-compatible with \`0.6.4\`/\`0.6.5\` peers (FlatBuffers \`lcl_id\` appended at end of \`ProposalMsg\` with null-safe decoding).
             - Emits both legacy \`readonly\` and \`mode\` (\`consensus\` | \`consensus_fallback\` | \`read_req\`) plus \`non_consensus_rounds\` and per-UNL \`lcl_seq_no\`/\`lcl_hash\`.
             - Applies \`patch.cfg\` written during fallback so contracts can autonomously recover stalled UNLs.
-            - Hardened fallback deadline monitor loop (no underflow, no zombie child, no FD leak).
+            - Hardened fallback deadline monitor loop (no underflow, no zombie child, no FD leak) and fixed \`non_consensus_rounds\` reset (only on actual ledger close or \`DESYNC\`, preventing 0↔1 oscillation deadlocks).
+          - **\`hpws 0.9.1\` TLS/WebSocket Handshake Fix**:
+            - Fixes the \`SSL_read error during handshake: 2\` (\`SSL_ERROR_WANT_READ\`) regression introduced in \`hpws 0.9.0\` (\`hpcore 0.6.5\`) that dropped legitimate TLS 1.2/1.3 WebSocket connections whenever the TLS \`Finished\` record and HTTP \`Upgrade\` header arrived in separate TCP packets or spanned multiple segments.
+            - Persists partial Upgrade headers across non-blocking \`poll()\` turns (16 KiB cap, 30s idle cap), fails fast on non-TLS probes, and handles clean TLS probe closes silently.
+          - **Contract Log Exit-Code Preservation**:
+            - Replaces the \`/bin/sh | tee\` pipeline in \`execv_and_redirect_logs()\` with a direct \`pipe2/fork/poll\` tee wrapper so contract/hook exit codes (such as \`post_exec.sh\` exit code 3) are never masked as 0 when \`contract.log.enable\` is \`true\`.
           - **Dynamic \`patch.cfg\` Updates Without Restart** (community PRs #413, #414, #415 + persistence fix):
             - Live \`log.log_level\`, \`mesh.idle_timeout\`, and \`user.idle_timeout\` updates persisted to \`hp.cfg\`.
           - **Reduced Comm Log Flooding** (PR #419): per-session periodic dropped-message summaries.
-          - **Evernode Cluster Bootstrap Ready**: all \`njs.*\` images bundle \`unzip\` and \`jq\` (matching \`evernode/sashimono:hp.*\` bootstrap requirements) plus Ubuntu 24.04 & Node.js 20/24 LTS.
+          - **Evernode Cluster Bootstrap Ready**: all \`njs.*\` images bundle \`unzip\`, \`jq\`, and \`python3\` (matching \`evernode/sashimono:hp.*\` bootstrap requirements) plus Ubuntu 24.04 & Node.js 20/24 LTS.
 
           ## Available Tags
 
