@@ -173,7 +173,7 @@ jobs:
           mv "$CTX/node" "$CTX/node24"
           rm -f "$CTX/nodejs24.tar.xz"
 
-          # Create Evernode-ready cluster Dockerfile (adds Node.js + unzip + jq required by evernode-bootstrap-contract)
+          # Create Evernode-ready cluster Dockerfile (adds Node.js + unzip + jq + python3 for bootstrap & NPL helpers)
           cat << 'EOF' > "$CTX/Dockerfile.njs-cluster"
           ARG BASE_IMAGE
           FROM ${BASE_IMAGE}
@@ -182,7 +182,7 @@ jobs:
           RUN chmod +x /usr/bin/node \
               && /usr/bin/node -v \
               && apt-get update \
-              && apt-get install --no-install-recommends -y unzip jq \
+              && apt-get install --no-install-recommends -y unzip jq python3 \
               && rm -rf /var/lib/apt/lists/*
           EOF
 
@@ -261,6 +261,7 @@ jobs:
               [[ \"\${NV}\" == ${NODE_PFX}* ]]
               node -e 'const fs = require(\"fs\"), tty = require(\"tty\"); console.log(\"Node stdlib OK:\", typeof fs.existsSync, typeof tty.ReadStream);'
               jq --version
+              python3 -c 'import socket; print("python3 socket OK:", socket.SOCK_SEQPACKET)'
               UNZIP_OUT=\$(unzip -v)
               echo \"\${UNZIP_OUT%%\$'\\n'*}\"
               LDD_CORE=\$(ldd /usr/local/bin/hotpocket/hpcore)
