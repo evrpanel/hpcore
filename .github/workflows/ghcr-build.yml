@@ -175,7 +175,7 @@ jobs:
 
           # Create Evernode-ready cluster Dockerfile (adds Node.js + unzip + jq + python3 for bootstrap & NPL helpers)
           cat << 'EOF' > "$CTX/Dockerfile.njs-cluster"
-          ARG BASE_IMAGE
+          ARG BASE_IMAGE=ubuntu:24.04
           FROM ${BASE_IMAGE}
           ARG NODE_BIN
           COPY ${NODE_BIN} /usr/bin/node
@@ -261,7 +261,8 @@ jobs:
               [[ \"\${NV}\" == ${NODE_PFX}* ]]
               node -e 'const fs = require(\"fs\"), tty = require(\"tty\"); console.log(\"Node stdlib OK:\", typeof fs.existsSync, typeof tty.ReadStream);'
               jq --version
-              python3 -c 'import socket; print("python3 socket OK:", socket.SOCK_SEQPACKET)'
+              python3 --version
+              python3 -c 'import socket; print(socket.SOCK_SEQPACKET)'
               UNZIP_OUT=\$(unzip -v)
               echo \"\${UNZIP_OUT%%\$'\\n'*}\"
               LDD_CORE=\$(ldd /usr/local/bin/hotpocket/hpcore)
