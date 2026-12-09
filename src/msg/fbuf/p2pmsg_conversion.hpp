@@ -7,6 +7,8 @@
 
 namespace msg::fbuf::p2pmsg
 {
+    // Expected exact byte length of a peer connection challenge.
+    constexpr size_t PEERCHALLENGE_LEN = 16;
 
     //---Flatbuf to std---//
 
@@ -66,7 +68,7 @@ namespace msg::fbuf::p2pmsg
 
     void create_msg_from_peer_challenge(flatbuffers::FlatBufferBuilder &builder, std::string &challenge);
 
-    void create_peer_challenge_response_from_challenge(flatbuffers::FlatBufferBuilder &builder, const std::string &challenge);
+    bool create_peer_challenge_response_from_challenge(flatbuffers::FlatBufferBuilder &builder, const std::string &challenge);
 
     void create_msg_from_nonunl_proposal(flatbuffers::FlatBufferBuilder &builder, const p2p::nonunl_proposal &nup);
 

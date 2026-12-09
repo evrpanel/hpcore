@@ -27,6 +27,8 @@ namespace p2p
         bool is_unl = false;                            // Whether this session's pubkey is in unl list.
         uint32_t reported_time_config = 0;              // Initial time config reported by this peer on peer challenge.
         bool is_full_history;                           // Stores whether the connection is to a full history node or not.
+        bool peer_challenge_received = false;           // Ensures at most one peer challenge is accepted per session.
+        std::string pending_peer_challenge;             // Inbound peer challenge deferred until peer passes CHALLENGE_VERIFIED.
     };
 
 } // namespace p2p
