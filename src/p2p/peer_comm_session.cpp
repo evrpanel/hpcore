@@ -105,8 +105,23 @@ namespace p2p
 
         if (mi.type == p2pmsg::P2PMsgContent_PeerChallengeMsg)
         {
+            if (peer_challenge_received)
+            {
+                increment_metric(comm::SESSION_THRESHOLDS::MAX_BADMSGS_PER_MINUTE, 1);
+                LOG_ERROR << "Duplicate peer challenge message on session. Dropping connection " << display_name();
+                return -1;
+            }
+
             const p2p::peer_challenge chall = p2pmsg::create_peer_challenge_from_msg(mi);
             flatbuffers::FlatBufferBuilder fbuf;
+
+            // Enforce exact expected challenge byte length before any signing or handshake progression.
+            if (chall.challenge.size() != p2pmsg::PEERCHALLENGE_LEN)
+            {
+                increment_metric(comm::SESSION_THRESHOLDS::MAX_BADMSGS_PER_MINUTE, 1);
+                LOG_ERROR << "Invalid peer challenge length (" << chall.challenge.size() << "). Dropping connection " << display_name();
+                return -1;
+            }
 
             // Check whether contract ids match.
             if (chall.contract_id != conf::cfg.contract.id)
@@ -130,14 +145,25 @@ namespace p2p
                 return 0;
             }
 
+            peer_challenge_received = true;
+
             // Remember the time config reported by this peer.
             reported_time_config = chall.time_config;
 
             // Whether this node is a full history node or not.
             is_full_history = chall.is_full_history;
 
+            // For inbound connections, defer signing until the connecting peer proves its identity first
+            // (outbound clients respond immediately, preserving full 0.6.x wire compatibility).
+            if (is_inbound && challenge_status != comm::CHALLENGE_STATUS::CHALLENGE_VERIFIED)
+            {
+                pending_peer_challenge = chall.challenge;
+                return 0;
+            }
+
             // Sending the challenge response to the sender.
-            p2pmsg::create_peer_challenge_response_from_challenge(fbuf, chall.challenge);
+            if (!p2pmsg::create_peer_challenge_response_from_challenge(fbuf, chall.challenge))
+                return -1;
             return send(msg::fbuf::builder_to_string_view(fbuf));
         }
         else if (mi.type == p2pmsg::P2PMsgContent_PeerChallengeResponseMsg)
@@ -309,6 +335,7 @@ namespace p2p
 
     void peer_comm_session::handle_close()
     {
+        pending_peer_challenge.clear();
         {
             // Erase the corresponding pubkey peer connection if it's this session.
             std::scoped_lock<std::mutex> lock(ctx.peer_connections_mutex);
@@ -329,6 +356,15 @@ namespace p2p
      */
     void peer_comm_session::handle_on_verified()
     {
+        // Now that the inbound peer has passed CHALLENGE_VERIFIED, respond to its deferred 16-byte challenge.
+        if (!pending_peer_challenge.empty())
+        {
+            flatbuffers::FlatBufferBuilder fbuf;
+            if (p2pmsg::create_peer_challenge_response_from_challenge(fbuf, pending_peer_challenge))
+                send(msg::fbuf::builder_to_string_view(fbuf));
+            pending_peer_challenge.clear();
+        }
+
         // Sending newly verified node the requirement of consensus msg fowarding if this node is weakly connected.
         if (status::get_weakly_connected())
             p2p::send_peer_requirement_announcement(true, this);

@@ -9,9 +9,6 @@
 
 namespace msg::fbuf::p2pmsg
 {
-    // Length of a peer connection challange.
-    constexpr size_t PEERCHALLENGE_LEN = 16;
-
     // Max size of messages which are subjected to time (too old) check.
     constexpr size_t MAX_SIZE_FOR_TIME_CHECK = 1 * 1024 * 1024; // 1 MB
 
@@ -396,8 +393,13 @@ namespace msg::fbuf::p2pmsg
         create_p2p_msg(builder, P2PMsgContent_PeerChallengeMsg, msg.Union());
     }
 
-    void create_peer_challenge_response_from_challenge(flatbuffers::FlatBufferBuilder &builder, const std::string &challenge)
+    bool create_peer_challenge_response_from_challenge(flatbuffers::FlatBufferBuilder &builder, const std::string &challenge)
     {
+        // Strictly enforce expected peer challenge length before signing with the node private key
+        // to prevent cross-protocol Ed25519 signing oracle abuse (32-byte proposals/NPL/merkle hashes, user auth).
+        if (challenge.size() != PEERCHALLENGE_LEN)
+            return false;
+
         const std::string sig = crypto::sign(challenge, conf::cfg.node.private_key);
         const auto msg = CreatePeerChallengeResponseMsg(
             builder,
@@ -406,6 +408,7 @@ namespace msg::fbuf::p2pmsg
             sv_to_flatbuf_bytes(builder, sig));
 
         create_p2p_msg(builder, P2PMsgContent_PeerChallengeResponseMsg, msg.Union());
+        return true;
     }
 
     void create_msg_from_nonunl_proposal(flatbuffers::FlatBufferBuilder &builder, const p2p::nonunl_proposal &nup)
